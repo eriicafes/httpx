@@ -1,5 +1,12 @@
 # httpx
 
+## 0.6.0
+
+### Minor Changes
+
+- 2aa10ba: Take error handlers only from Fallback, not from muxes that implement ErrorHandler
+- 2aa10ba: Add Mux.Lookup and Mux.RouteHandler, and rename Mux.Mux to Mux.Unwrap
+
 ## 0.5.0
 
 ### Minor Changes
