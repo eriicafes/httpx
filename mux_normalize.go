@@ -45,8 +45,14 @@ type normalizeTrailingSlashMux struct {
 	mux ServeMux
 }
 
-func (m *normalizeTrailingSlashMux) Mux() ServeMux {
+var _ Mux = (*normalizeTrailingSlashMux)(nil)
+
+func (m *normalizeTrailingSlashMux) Unwrap() ServeMux {
 	return m.mux
+}
+
+func (m *normalizeTrailingSlashMux) Lookup(key any) any {
+	return MuxLookup(m.mux, key)
 }
 
 func (m *normalizeTrailingSlashMux) patterns(pattern string) (pattern1, pattern2 string) {
@@ -76,5 +82,9 @@ func (m *normalizeTrailingSlashMux) HandleFunc(pattern string, handler func(http
 }
 
 func (m *normalizeTrailingSlashMux) Route(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
-	m.Handle(pattern, Handler(m.mux, handler))
+	m.Handle(pattern, Handler(m, handler))
+}
+
+func (m *normalizeTrailingSlashMux) RouteHandler(handler func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return Handler(m, handler)
 }

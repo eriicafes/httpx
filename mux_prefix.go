@@ -28,27 +28,30 @@ func Group(mux ServeMux, prefix string, sub func(Mux)) {
 // MuxPrefix returns the cumulative path prefix accumulated by any Prefix
 // mux types in the chain. Returns an empty string if no prefix is found.
 func MuxPrefix(mux ServeMux) string {
-	prefix := ""
-	for {
-		switch m := mux.(type) {
-		case *prefixMux:
-			prefix = m.prefix + prefix
-			mux = m.mux
-		case Mux:
-			mux = m.Mux()
-		default:
-			return prefix
-		}
-	}
+	prefix, _ := MuxLookup(mux, prefixKey{}).(string)
+	return prefix
 }
+
+// prefixKey is the key Prefix answers with the cumulative prefix.
+type prefixKey struct{}
 
 type prefixMux struct {
 	mux    ServeMux
 	prefix string
 }
 
-func (m *prefixMux) Mux() ServeMux {
+var _ Mux = (*prefixMux)(nil)
+
+func (m *prefixMux) Unwrap() ServeMux {
 	return m.mux
+}
+
+func (m *prefixMux) Lookup(key any) any {
+	if key == (prefixKey{}) {
+		// Inner prefixes come first, as they are applied last.
+		return MuxPrefix(m.mux) + m.prefix
+	}
+	return MuxLookup(m.mux, key)
 }
 
 func (m *prefixMux) prefixPattern(pattern string) string {
@@ -72,5 +75,9 @@ func (m *prefixMux) HandleFunc(pattern string, handler func(http.ResponseWriter,
 }
 
 func (m *prefixMux) Route(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
-	m.Handle(pattern, Handler(m.mux, handler))
+	m.Handle(pattern, Handler(m, handler))
+}
+
+func (m *prefixMux) RouteHandler(handler func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return Handler(m, handler)
 }

@@ -269,3 +269,139 @@ func TestHandler(t *testing.T) {
 		t.Errorf("expected error message 'handler error', got %q", response["error"])
 	}
 }
+
+// app embeds a Mux, as user structs that extend a mux do.
+type app struct{ Mux }
+
+// statusHandler returns an error handler that replies with status.
+func statusHandler(status int) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		w.WriteHeader(status)
+	}
+}
+
+func failing(w http.ResponseWriter, r *http.Request) error {
+	return errors.New("failed")
+}
+
+// serveStatus serves a GET / request with h and returns the response status.
+func serveStatus(h http.Handler) int {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	return rec.Code
+}
+
+func TestMuxErrorHandler_Lookup(t *testing.T) {
+	tests := []struct {
+		name     string
+		mux      ServeMux
+		expected int
+	}{
+		{"plain mux", http.NewServeMux(), http.StatusBadRequest},
+		{"fallback", Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)), http.StatusTeapot},
+		{"embedded fallback", app{Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot))}, http.StatusTeapot},
+		{"embedded use over fallback", app{Use(Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)))}, http.StatusTeapot},
+		{"embedded prefix over fallback", app{Prefix(Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)), "/x")}, http.StatusTeapot},
+		{"embedded normalize over fallback", app{NormalizeTrailingSlash(Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)))}, http.StatusTeapot},
+		{"fallback over embedded fallback", Fallback(app{Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot))}, statusHandler(http.StatusConflict)), http.StatusConflict},
+		{"nearest fallback wins", Use(Fallback(Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)), statusHandler(http.StatusConflict))), http.StatusConflict},
+		{"embedded without fallback", app{Use(http.NewServeMux())}, http.StatusBadRequest},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := serveStatus(Handler(test.mux, failing)); got != test.expected {
+				t.Errorf("expected: %d, got: %d", test.expected, got)
+			}
+		})
+	}
+}
+
+func TestMuxPrefix_Lookup(t *testing.T) {
+	tests := []struct {
+		name     string
+		mux      ServeMux
+		expected string
+	}{
+		{"embedded prefix", app{Prefix(http.NewServeMux(), "/api")}, "/api"},
+		{"embedded nested prefix", app{Prefix(Prefix(http.NewServeMux(), "/v1"), "/api")}, "/v1/api"},
+		{"prefix over embedded prefix", Prefix(app{Prefix(http.NewServeMux(), "/v1")}, "/api"), "/v1/api"},
+		{"embedded use over prefix", app{Use(Prefix(http.NewServeMux(), "/api"))}, "/api"},
+		{"embedded without prefix", app{Use(http.NewServeMux())}, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := MuxPrefix(test.mux); got != test.expected {
+				t.Errorf("expected: %q, got: %q", test.expected, got)
+			}
+		})
+	}
+}
+
+type unknownKey struct{}
+
+func TestMuxLookup(t *testing.T) {
+	tests := []struct {
+		name string
+		mux  ServeMux
+		key  any
+	}{
+		{"plain mux", http.NewServeMux(), errorHandlerKey{}},
+		{"nil mux", nil, prefixKey{}},
+		{"unknown key", Fallback(Prefix(http.NewServeMux(), "/x"), statusHandler(http.StatusTeapot)), unknownKey{}},
+		{"key not in chain", Use(NormalizeTrailingSlash(http.NewServeMux())), errorHandlerKey{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := MuxLookup(test.mux, test.key); got != nil {
+				t.Errorf("expected: nil, got: %v", got)
+			}
+		})
+	}
+}
+
+func TestRouteHandler(t *testing.T) {
+	var calls int
+	mw := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			next.ServeHTTP(w, r)
+		})
+	}
+	fallback := func() ServeMux { return Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot)) }
+	tests := []struct {
+		name string
+		mux  Mux
+	}{
+		{"fallback", Fallback(http.NewServeMux(), statusHandler(http.StatusTeapot))},
+		{"use", Use(fallback(), mw)},
+		{"prefix", Prefix(fallback(), "/x")},
+		{"normalize", NormalizeTrailingSlash(fallback())},
+		{"embedded", app{Use(fallback(), mw)}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			calls = 0
+			if got := serveStatus(test.mux.RouteHandler(failing)); got != http.StatusTeapot {
+				t.Errorf("expected: %d, got: %d", http.StatusTeapot, got)
+			}
+			if got, want := serveStatus(test.mux.RouteHandler(failing)), serveStatus(Handler(test.mux, failing)); got != want {
+				t.Errorf("expected: %d like Handler, got: %d", want, got)
+			}
+			if calls != 0 {
+				t.Errorf("expected: middleware not run, got: %d calls", calls)
+			}
+		})
+	}
+
+	t.Run("route applies middleware once", func(t *testing.T) {
+		calls = 0
+		mux := Use(fallback(), mw)
+		mux.Route("GET /", failing)
+		if got := serveStatus(mux); got != http.StatusTeapot {
+			t.Errorf("expected: %d, got: %d", http.StatusTeapot, got)
+		}
+		if calls != 1 {
+			t.Errorf("expected: 1 middleware call, got: %d", calls)
+		}
+	})
+}

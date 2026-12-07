@@ -53,17 +53,11 @@ func NewRouter(title, version string, opts ...doc.Option) *Router {
 // top of WithRouter (Middleware, Prefix, Fallback, etc.) are still applied.
 // Panics if no Router is found in the chain.
 func UseRouter(mux httpx.ServeMux) *Router {
-	originalMux := mux
-	for {
-		switch m := mux.(type) {
-		case *openapiMux:
-			return m.router.WithMux(originalMux)
-		case httpx.Mux:
-			mux = m.Mux()
-		default:
-			panic("httpx/openapi: no Router found in mux chain; wrap mux with openapi.WithRouter")
-		}
+	r, ok := httpx.MuxLookup(mux, routerKey{}).(*Router)
+	if !ok {
+		panic("httpx/openapi: no Router found in mux chain; wrap mux with openapi.WithRouter")
 	}
+	return r.WithMux(mux)
 }
 
 // WithMux returns a copy of the Router bound to mux.

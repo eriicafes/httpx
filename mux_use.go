@@ -20,8 +20,14 @@ type useMux struct {
 	middlewares []Middleware
 }
 
-func (m *useMux) Mux() ServeMux {
+var _ Mux = (*useMux)(nil)
+
+func (m *useMux) Unwrap() ServeMux {
 	return m.mux
+}
+
+func (m *useMux) Lookup(key any) any {
+	return MuxLookup(m.mux, key)
 }
 
 func (m *useMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,5 +46,9 @@ func (m *useMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *h
 }
 
 func (m *useMux) Route(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
-	m.Handle(pattern, Handler(m.mux, handler))
+	m.Handle(pattern, Handler(m, handler))
+}
+
+func (m *useMux) RouteHandler(handler func(http.ResponseWriter, *http.Request) error) http.Handler {
+	return Handler(m, handler)
 }

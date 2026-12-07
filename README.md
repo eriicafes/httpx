@@ -376,6 +376,21 @@ mux.Route("GET /api/data", func(w http.ResponseWriter, r *http.Request) error {
 http.ListenAndServe(":8080", mux)
 ```
 
+### Embedding a Mux
+
+A struct that embeds a `Mux` is a `Mux` too, so you can add your own methods to a mux chain. Error handlers, prefixes and OpenAPI routers in the embedded chain are still found:
+
+```go
+type App struct {
+    httpx.Mux
+    db *sql.DB
+}
+
+app := App{httpx.Prefix(httpx.Fallback(http.NewServeMux(), errorHandler), "/api"), db}
+app.Route("GET /users", app.listUsers) // GET /api/users, errors handled by errorHandler
+httpx.MuxPrefix(app)                   // "/api"
+```
+
 ### Implementing Custom Mux
 
 Create custom mux types by implementing the `Mux` interface:
@@ -385,9 +400,14 @@ type LoggingMux struct {
     mux httpx.ServeMux
 }
 
-// Expose underlying mux for error handler delegation
-func (m *LoggingMux) Mux() httpx.ServeMux {
+// Return the underlying mux
+func (m *LoggingMux) Unwrap() httpx.ServeMux {
     return m.mux
+}
+
+// Pass lookups on to the underlying mux
+func (m *LoggingMux) Lookup(key any) any {
+    return httpx.MuxLookup(m.mux, key)
 }
 
 func (m *LoggingMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -400,12 +420,15 @@ func (m *LoggingMux) Handle(pattern string, handler http.Handler) {
 }
 
 func (m *LoggingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-    log.Printf("Registering route: %s", pattern)
-    m.mux.HandleFunc(pattern, handler)
+    m.Handle(pattern, http.HandlerFunc(handler))
 }
 
 func (m *LoggingMux) Route(pattern string, handler func(http.ResponseWriter, *http.Request) error) {
     m.Handle(pattern, httpx.Handler(m, handler))
+}
+
+func (m *LoggingMux) RouteHandler(handler func(http.ResponseWriter, *http.Request) error) http.Handler {
+    return httpx.Handler(m, handler)
 }
 
 // Usage
@@ -417,9 +440,10 @@ mux := NewLoggingMux(http.NewServeMux())
 ```
 
 **Key points:**
-- Use `Mux()` to expose the underlying mux for error handler delegation
-- Implement `ServeHTTP`, `Handle`, `HandleFunc`, and `Route` methods
-- Use `httpx.Handler(mux, handler)` in `Route()` to wrap error-returning handlers
+- Implement `ServeHTTP`, `Handle`, `HandleFunc`, `Route`, `RouteHandler`, `Unwrap` and `Lookup`
+- `Lookup` finds values held by the mux chain, such as the error handler set by `Fallback`. Pass keys on with `httpx.MuxLookup(m.mux, key)`, and never pass the receiver itself
+- Use `httpx.Handler(m, handler)` in `Route()` and `RouteHandler()`, so errors use the chain's error handler
+- Wrap the mux before registering routes: routes registered earlier don't see a wrapper added later
 
 ## License
 

@@ -93,10 +93,28 @@ type ServeMux interface {
 }
 
 // Mux is a specialized mux that can register routes with handlers that return an error.
+//
+// Muxes wrap each other to add behavior, such as [Prefix], [Use] and [Fallback],
+// and a struct that embeds a Mux is a Mux too. Wrap the mux before registering
+// routes, since routes registered earlier are not affected by later wrappers.
 type Mux interface {
 	ServeMux
-	Mux() ServeMux
+
+	// Unwrap returns the mux this mux wraps.
+	Unwrap() ServeMux
+
+	// Lookup returns the value the mux chain holds for key, or nil.
+	// A mux answers the keys it owns and passes other keys to the mux it wraps
+	// with [MuxLookup]. It must never pass its receiver to MuxLookup.
+	Lookup(key any) any
+
+	// Route registers handler for pattern. A non-nil error returned by handler
+	// is handled with the mux chain's error handler.
 	Route(pattern string, handler func(http.ResponseWriter, *http.Request) error)
+
+	// RouteHandler returns a handler that calls handler and handles a non-nil
+	// error with the mux chain's error handler.
+	RouteHandler(handler func(http.ResponseWriter, *http.Request) error) http.Handler
 }
 
 func New() Mux {
@@ -143,9 +161,17 @@ func Handler(mux ServeMux, handler func(http.ResponseWriter, *http.Request) erro
 	})
 }
 
-// MuxErrorHandler returns the error handler for mux.
-// If mux is nil or does not implement the [ErrorHandler] interface,
-// the default error handler is returned.
+// MuxLookup returns the value mux holds for key, or nil when mux is not a Mux
+// or no mux in its chain holds key.
+func MuxLookup(mux ServeMux, key any) any {
+	if m, ok := mux.(Mux); ok {
+		return m.Lookup(key)
+	}
+	return nil
+}
+
+// MuxErrorHandler returns the error handler of the nearest [Fallback] in the
+// mux chain. If there is none, the default error handler is returned.
 //
 // The default error handler replies to the request with a JSON response
 // of the error message and status code based on error type:
@@ -153,19 +179,14 @@ func Handler(mux ServeMux, handler func(http.ResponseWriter, *http.Request) erro
 //   - Internal errors ([InternalError]): [http.StatusInternalServerError] (500)
 //   - HTTP errors ([httperrors.HTTPError]): Custom status codes and details
 func MuxErrorHandler(mux ServeMux) ErrorHandler {
-	for {
-		switch m := mux.(type) {
-		case ErrorHandler:
-			return m
-		case Mux:
-			mux = m.Mux()
-		default:
-			return errorHandlerFunc(func(w http.ResponseWriter, r *http.Request, err error) {
-				defaultErrorHandler(w, r, err)
-			})
-		}
+	if h, ok := MuxLookup(mux, errorHandlerKey{}).(ErrorHandler); ok {
+		return h
 	}
+	return errorHandlerFunc(defaultErrorHandler)
 }
+
+// errorHandlerKey is the key Fallback answers with its error handler.
+type errorHandlerKey struct{}
 
 type errorHandlerFunc func(http.ResponseWriter, *http.Request, error)
 

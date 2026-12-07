@@ -144,6 +144,8 @@ Use:
 
 Prefer wrapping once near app setup instead of scattering wrapper creation across handlers.
 
+A struct that embeds an `httpx.Mux` (for example `type App struct{ httpx.Mux; db *sql.DB }`) is a mux too: error handlers, prefixes and OpenAPI routers in the embedded chain are still found.
+
 Important note for `Prefix` and `Group`: prefixing is just string concatenation. It preserves the optional HTTP method part of a pattern, then concatenates `prefix + path`. It does not normalize slashes, trim separators, or do any special path joining.
 
 ## Server Setup
